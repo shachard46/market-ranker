@@ -1,0 +1,71 @@
+---
+name: polymarket-market-ranker
+description: Ranks Polymarket markets by quantitative scoring to surface the top actionable trading opportunities. Use daily to find the top 90 markets worth researching.
+---
+
+# Polymarket Market Ranker Skill
+
+This skill runs a quantitative scoring system over the Polymarket database (~35,000 markets) and returns the **top 90 most actionable markets** for research and potential trading. It uses vectorized Pandas/SQLAlchemy for speed and connects directly to the database—no CLI iteration.
+
+## When to Use
+
+- **Daily research:** Run once per day to get a fresh ranked list of markets to investigate.
+- **Finding opportunities:** User asks for "markets to research," "trading opportunities," "what Polymarket markets should I look at," or "ranked Polymarket markets."
+- **Quantitative screening:** User wants a data-driven shortlist instead of browsing thousands of markets.
+
+## Command
+
+market-ranker is a **standalone project** (sibling to market-scarper, not inside it). Run from the market-ranker directory:
+
+```bash
+cd /path/to/market-ranker
+python rank_markets.py --limit 90
+```
+
+The database lives in market-scarper. Default path: `../market-scarper/polymarket.db`. Override if needed:
+
+```bash
+POLYMARKET_DB_PATH=/path/to/market-scarper/polymarket.db python rank_markets.py --limit 90
+```
+
+**Arguments:**
+- `--limit N` – Number of top markets to return (default: 90).
+- `--db-path PATH` – Override database path (default: `POLYMARKET_DB_PATH` or `../market-scarper/polymarket.db`).
+- `--output json|table` – Output format (default: json).
+
+## Output Interpretation
+
+The script outputs a JSON list of markets, each with:
+
+| Field | Meaning |
+|-------|---------|
+| `market_id` | Polymarket condition_id; use with `polymarket_tools get_market <id>` for details. |
+| `slug` | URL-friendly identifier. |
+| `question` | The market question. |
+| `interest_score` | Total points from the scoring system (higher = more actionable). |
+| `triggered_attributes` | List of signals that contributed to the score (e.g. `["Breakout", "Volume Shock"]`). |
+
+**Scoring attributes:**
+- **Volume Shock** (10–50 pts) – Unusual trading activity in the last 24h vs 7-day baseline.
+- **Breakout** (30 pts) – Midpoint moved >10% in the last 24h.
+- **Spread Anomaly** (20 pts) – Current spread is 2x the 48h average (possible liquidity withdrawal).
+- **Information Drift** (25 pts) – Last 20 midpoint moves are ≥80% in the same direction.
+- **Ghost Awakens** (40 pts) – Low liquidity (<$2K) but recent trade with >5% price move; bypasses min liquidity filter.
+
+**Hard filters applied:** Status = active, liquidity ≥ $500 (or Ghost Awakens), midpoint between 0.03 and 0.97.
+
+## Dependencies
+
+Install before first use:
+
+```bash
+pip install -r requirements.txt
+```
+
+Requires: `pandas`, `sqlalchemy`. The database must exist and be populated by the `polymarket_tools` scanner (see the polymarket-scraper skill).
+
+## Example Workflow
+
+1. Ensure the Polymarket database is up to date (run `python -m polymarket_tools scan` from market-scarper, or use its background poll).
+2. Run: `cd market-ranker && python rank_markets.py --limit 90`
+3. Use the returned `market_id` values with `polymarket_tools get_market <market_id>` (from market-scarper) to fetch full details for deep research.
