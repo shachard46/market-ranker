@@ -1,14 +1,13 @@
 """
 Quantitative scoring attributes for market ranking.
 
-Each function computes points and triggered attribute name for a market.
+Each function computes (points, triggered) for a market.
 Uses vectorized Pandas operations where possible.
 """
 
 from __future__ import annotations
 
 import pandas as pd
-
 
 # --- Constants ---
 MIN_MIDPOINT = 0.03
@@ -24,19 +23,40 @@ SPREAD_LOOKBACK_HOURS = 48
 INFO_DRIFT_PCT = 0.80
 INFO_DRIFT_LOOKBACK = 20
 VOLUME_ROLLING_DAYS = 7
-VOLUME_ZSORE_2_PTS = 10
-VOLUME_ZSORE_3_PTS = 20
-VOLUME_ZSORE_5_PTS = 50
+VOLUME_ZSCORE_2_PTS = 10
+VOLUME_ZSCORE_3_PTS = 20
+VOLUME_ZSCORE_5_PTS = 50
+
+
+def _result(pts: int, triggered: bool) -> tuple[int, bool]:
+    return (pts if triggered else 0, triggered)
+
+
+def _history_in_window(
+    history: pd.DataFrame,
+    *,
+    hours: float | None = None,
+    minutes: int | None = None,
+    before: bool = False,
+) -> pd.DataFrame:
+    """Slice history by time window. before=True uses rows before cutoff, else after."""
+    if history is None or len(history) < 2:
+        return pd.DataFrame()
+    delta = pd.Timedelta(hours=hours or 0, minutes=minutes or 0)
+    cutoff = pd.Timestamp.utcnow() - delta
+    if before:
+        return history[history["datetime"] < cutoff]
+    return history[history["datetime"] >= cutoff]
 
 
 def _volume_zscore_points(z: float) -> int:
     """Map Z-score to points (10/20/50)."""
     if z >= 5:
-        return VOLUME_ZSORE_5_PTS
+        return VOLUME_ZSCORE_5_PTS
     if z >= 3:
-        return VOLUME_ZSORE_3_PTS
+        return VOLUME_ZSCORE_3_PTS
     if z >= 2:
-        return VOLUME_ZSORE_2_PTS
+        return VOLUME_ZSCORE_2_PTS
     return 0
 
 
@@ -48,19 +68,20 @@ def score_volume_shock(
     """
     Volume Shock: Z-score of last 24h activity vs 7-day rolling mean/std.
     Uses daily activity (sum of abs midpoint changes) as volume proxy.
-    Returns (points, triggered).
     """
-    if history is None or history.empty or daily_activity is None or daily_activity.empty:
-        return 0, False
-    if len(daily_activity) < VOLUME_ROLLING_DAYS + 1:
+    if (
+        history is None or history.empty
+        or daily_activity is None or daily_activity.empty
+        or len(daily_activity) < VOLUME_ROLLING_DAYS + 1
+    ):
         return 0, False
 
     activity_series = daily_activity["activity"].astype(float)
     last_24h = activity_series.iloc[-1]
     rolling = activity_series.rolling(VOLUME_ROLLING_DAYS, min_periods=3)
-    mean_7d = rolling.mean().iloc[-2]  # mean of prior 7 days (excl. last)
+    mean_7d = rolling.mean().iloc[-2]
     std_7d = rolling.std().iloc[-2]
-    if std_7d is None or std_7d == 0 or pd.isna(std_7d):
+    if pd.isna(std_7d) or std_7d == 0:
         return 0, False
     z = (last_24h - mean_7d) / std_7d
     if pd.isna(z) or z < 2:
@@ -74,18 +95,14 @@ def score_recent_breakout(
     cutoff_hours: float = BREAKOUT_LOOKBACK_HOURS,
 ) -> tuple[int, bool]:
     """Recent Breakout: midpoint changed >10% in last 24h. +30 pts."""
-    if history is None or len(history) < 2:
-        return 0, False
-    cutoff = pd.Timestamp.utcnow() - pd.Timedelta(hours=cutoff_hours)
-    recent = history[history["datetime"] >= cutoff]
+    recent = _history_in_window(history, hours=cutoff_hours)
     if recent.empty:
         return 0, False
     oldest_mid = recent["midpoint"].iloc[0]
     if pd.isna(oldest_mid) or pd.isna(current_midpoint):
         return 0, False
-    change = abs(current_midpoint - oldest_mid)
-    triggered = change >= BREAKOUT_THRESHOLD
-    return 30 if triggered else 0, triggered
+    triggered = abs(current_midpoint - oldest_mid) >= BREAKOUT_THRESHOLD
+    return _result(30, triggered)
 
 
 def score_spread_anomaly(
@@ -94,17 +111,16 @@ def score_spread_anomaly(
     lookback_hours: float = SPREAD_LOOKBACK_HOURS,
 ) -> tuple[int, bool]:
     """Spread Anomaly: current spread > 2x average of prior 48h. +20 pts."""
-    if history is None or len(history) < 2 or pd.isna(current_spread):
+    if pd.isna(current_spread):
         return 0, False
-    cutoff = pd.Timestamp.utcnow() - pd.Timedelta(hours=lookback_hours)
-    prior = history[history["datetime"] < cutoff]
+    prior = _history_in_window(history, hours=lookback_hours, before=True)
     if prior.empty or prior["spread"].isna().all():
         return 0, False
     avg_spread = prior["spread"].mean()
-    if avg_spread is None or avg_spread <= 0:
+    if pd.isna(avg_spread) or avg_spread <= 0:
         return 0, False
     triggered = current_spread >= SPREAD_ANOMALY_MULTIPLIER * avg_spread
-    return 20 if triggered else 0, triggered
+    return _result(20, triggered)
 
 
 def score_information_drift(
@@ -115,20 +131,16 @@ def score_information_drift(
     """Information Drift: >=80% of last 20 midpoint changes in same direction. +25 pts."""
     if history is None or len(history) < lookback + 1:
         return 0, False
-    recent = history.tail(lookback + 1)
-    diffs = recent["midpoint"].diff().dropna()
+    diffs = history.tail(lookback + 1)["midpoint"].diff().dropna()
     if len(diffs) < lookback:
         return 0, False
     positive = (diffs > 0).sum()
     negative = (diffs < 0).sum()
-    zero = (diffs == 0).sum()
     total_dir = positive + negative
     if total_dir == 0:
         return 0, False
-    same_dir = max(positive, negative)
-    pct = same_dir / total_dir
-    triggered = pct >= pct_threshold
-    return 25 if triggered else 0, triggered
+    triggered = max(positive, negative) / total_dir >= pct_threshold
+    return _result(25, triggered)
 
 
 def score_ghost_awakens(
@@ -141,21 +153,16 @@ def score_ghost_awakens(
     Ghost Awakens: liquidity < 2000, trade in last 30 min, price change > 5%.
     Bypasses min liquidity filter. +40 pts.
     """
-    if liquidity is None or pd.isna(liquidity) or liquidity >= GHOST_LIQUIDITY_THRESHOLD:
+    if pd.isna(liquidity) or liquidity >= GHOST_LIQUIDITY_THRESHOLD:
         return 0, False
-    if history is None or len(history) < 2:
-        return 0, False
-    cutoff = pd.Timestamp.utcnow() - pd.Timedelta(minutes=lookback_minutes)
-    recent = history[history["datetime"] >= cutoff]
+    recent = _history_in_window(history, minutes=lookback_minutes)
     if recent.empty:
         return 0, False
-    # Check for substantial price change in that window
     midpoints = recent["midpoint"].dropna()
     if len(midpoints) < 2:
         return 0, False
-    change = abs(midpoints.iloc[-1] - midpoints.iloc[0])
-    triggered = change >= price_change_threshold
-    return 40 if triggered else 0, triggered
+    triggered = abs(midpoints.iloc[-1] - midpoints.iloc[0]) >= price_change_threshold
+    return _result(40, triggered)
 
 
 def apply_hard_filters(
@@ -172,8 +179,10 @@ def apply_hard_filters(
     out["_pass_midpoint"] = out["midpoint"].notna() & out["midpoint"].between(
         MIN_MIDPOINT, MAX_MIDPOINT, inclusive="both"
     )
-    out["_pass_liquidity"] = (
-        (out["liquidity"].fillna(0) >= MIN_LIQUIDITY) | ghost_mask
+    # NULL = pass (batch-only). 0 = fail (fake). > 0: require >= 500 or ghost.
+    liq = out["liquidity"]
+    out["_pass_liquidity"] = liq.isna() | (
+        (liq > 0) & ((liq >= MIN_LIQUIDITY) | ghost_mask)
     )
     out = out[
         out["_pass_status"]

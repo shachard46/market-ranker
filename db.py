@@ -13,14 +13,49 @@ from sqlalchemy import create_engine
 # market-ranker root; DB lives in sibling market-scarper
 _MARKET_RANKER_ROOT = Path(__file__).resolve().parent
 _DEFAULT_DB_PATH = _MARKET_RANKER_ROOT.parent / "market-scarper" / "polymarket.db"
+# Fallbacks when default layout differs: DB in market-ranker first, then market-scarper sibling of projects
+_FALLBACK_PATHS = [
+    _MARKET_RANKER_ROOT / "polymarket.db",
+    _MARKET_RANKER_ROOT.parent.parent / "market-scarper" / "polymarket.db",
+]
+
+
+def _count_markets(path: Path) -> int:
+    """Return number of active markets in DB, or -1 if unreadable."""
+    try:
+        import sqlite3
+        conn = sqlite3.connect(str(path))
+        cur = conn.execute(
+            "SELECT COUNT(*) FROM markets WHERE LOWER(status)='active' AND outcome IS NULL"
+        )
+        n = cur.fetchone()[0]
+        conn.close()
+        return n
+    except Exception:
+        return -1
 
 
 def get_db_path() -> Path:
     """Return the database file path from env or default."""
     env_path = os.environ.get("POLYMARKET_DB_PATH")
+    candidates = []
     if env_path:
-        return Path(env_path)
-    return _DEFAULT_DB_PATH
+        candidates.append(Path(env_path))
+    if _DEFAULT_DB_PATH.exists() and _DEFAULT_DB_PATH not in candidates:
+        candidates.append(_DEFAULT_DB_PATH)
+    for p in _FALLBACK_PATHS:
+        if p.exists() and p not in candidates:
+            candidates.append(p)
+    if not candidates:
+        return _DEFAULT_DB_PATH
+    # Prefer the candidate with the most active markets (skip empty DBs)
+    best = candidates[0]
+    best_n = _count_markets(best)
+    for p in candidates[1:]:
+        n = _count_markets(p)
+        if n > best_n:
+            best, best_n = p, n
+    return best
 
 
 def get_engine():

@@ -29,6 +29,16 @@ from scoring import (
     score_volume_shock,
 )
 
+# (scorer_fn, args_getter, attribute_name). args_getter(row, hist, daily) -> tuple
+def _scorer_args(row, hist, daily):
+    return [
+        (score_volume_shock, (row["market_id"], hist, daily), "Volume Shock"),
+        (score_recent_breakout, (row.get("midpoint"), hist), "Breakout"),
+        (score_spread_anomaly, (row.get("spread"), hist), "Spread Anomaly"),
+        (score_information_drift, (hist,), "Information Drift"),
+        (score_ghost_awakens, (row.get("liquidity"), hist), "Ghost Awakens"),
+    ]
+
 
 def load_markets_and_history(engine) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """
@@ -56,9 +66,8 @@ def load_markets_and_history(engine) -> tuple[pd.DataFrame, pd.DataFrame, pd.Dat
     """
     markets = pd.read_sql(markets_sql, engine)
     markets["last_datetime"] = pd.to_datetime(markets["last_datetime"], utc=True)
-    markets["liquidity"] = pd.to_numeric(markets["liquidity"], errors="coerce")
-    markets["midpoint"] = pd.to_numeric(markets["midpoint"], errors="coerce")
-    markets["spread"] = pd.to_numeric(markets["spread"], errors="coerce")
+    for col in ("liquidity", "midpoint", "spread"):
+        markets[col] = pd.to_numeric(markets[col], errors="coerce")
 
     # Full history for scoring (last 7+ days of changes per market)
     history_sql = """
@@ -74,8 +83,8 @@ def load_markets_and_history(engine) -> tuple[pd.DataFrame, pd.DataFrame, pd.Dat
     """
     history = pd.read_sql(history_sql, engine)
     history["datetime"] = pd.to_datetime(history["datetime"], utc=True)
-    history["midpoint"] = pd.to_numeric(history["midpoint"], errors="coerce")
-    history["spread"] = pd.to_numeric(history["spread"], errors="coerce")
+    for col in ("midpoint", "spread"):
+        history[col] = pd.to_numeric(history[col], errors="coerce")
 
     # Daily activity: sum of abs(midpoint diff) per market per day as volume proxy
     history["date"] = history["datetime"].dt.date
@@ -95,10 +104,7 @@ def compute_scores(
     history: pd.DataFrame,
     daily_activity: pd.DataFrame,
 ) -> pd.DataFrame:
-    """
-    Compute interest_score and triggered_attributes for each market.
-    Returns enriched markets DataFrame.
-    """
+    """Compute interest_score and triggered_attributes for each market."""
     history_by_market = {
         mid: g.sort_values("datetime")
         for mid, g in history.groupby("market_id")
@@ -114,30 +120,16 @@ def compute_scores(
         hist = history_by_market.get(mid)
         daily = daily_by_market.get(mid)
 
-        ghost_pts, ghost_triggered = score_ghost_awakens(
-            row.get("liquidity"), hist
-        )
-        vol_pts, vol_triggered = score_volume_shock(mid, hist, daily)
-        breakout_pts, breakout_triggered = score_recent_breakout(
-            row.get("midpoint"), hist
-        )
-        spread_pts, spread_triggered = score_spread_anomaly(
-            row.get("spread"), hist
-        )
-        drift_pts, drift_triggered = score_information_drift(hist)
-
-        total = ghost_pts + vol_pts + breakout_pts + spread_pts + drift_pts
+        total = 0
         triggered = []
-        if vol_triggered:
-            triggered.append("Volume Shock")
-        if breakout_triggered:
-            triggered.append("Breakout")
-        if spread_triggered:
-            triggered.append("Spread Anomaly")
-        if drift_triggered:
-            triggered.append("Information Drift")
-        if ghost_triggered:
-            triggered.append("Ghost Awakens")
+        ghost_triggered = False
+        for fn, args, name in _scorer_args(row, hist, daily):
+            pts, ok = fn(*args)
+            total += pts
+            if ok:
+                triggered.append(name)
+                if name == "Ghost Awakens":
+                    ghost_triggered = True
 
         rows.append({
             "market_id": mid,
@@ -166,7 +158,7 @@ def run_ranker(limit: int = 90, db_path: Path | None = None) -> list[dict]:
 
     scored = compute_scores(markets, history, daily_activity)
     merged = markets.merge(
-        scored[["market_id", "_ghost_triggered"]],
+        scored[["market_id", "interest_score", "triggered_attributes", "_ghost_triggered"]],
         on="market_id",
         how="left",
     )
@@ -176,15 +168,7 @@ def run_ranker(limit: int = 90, db_path: Path | None = None) -> list[dict]:
         merged.drop(columns=["_ghost_triggered"]),
         merged["_ghost_triggered"],
     )
-
-    result = filtered.merge(
-        scored.drop(columns=["_ghost_triggered"]),
-        on="market_id",
-        how="inner",
-    )
-
-    result = result.sort_values("interest_score", ascending=False)
-    top = result.head(limit)
+    top = filtered.sort_values("interest_score", ascending=False).head(limit)
 
     return top[
         ["market_id", "slug", "question", "interest_score", "triggered_attributes"]
