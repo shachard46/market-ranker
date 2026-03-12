@@ -24,9 +24,9 @@ def _count_markets(path: Path) -> int:
     """Return number of active markets in DB, or -1 if unreadable."""
     try:
         import sqlite3
-        conn = sqlite3.connect(str(path))
+        conn = sqlite3.connect(str(path), timeout=30)
         cur = conn.execute(
-            "SELECT COUNT(*) FROM markets WHERE LOWER(status)='active' AND outcome IS NULL"
+            "SELECT COUNT(*) FROM markets WHERE LOWER(status)='active'"
         )
         n = cur.fetchone()[0]
         conn.close()
@@ -60,5 +60,16 @@ def get_db_path() -> Path:
 
 def get_engine():
     """Return SQLAlchemy engine for the Polymarket database."""
+    from sqlalchemy import event
+
     path = get_db_path()
-    return create_engine(f"sqlite:///{path}", echo=False)
+    engine = create_engine(f"sqlite:///{path}", echo=False, connect_args={"timeout": 30})
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragma(dbapi_conn, *_):
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=30000")
+        cursor.close()
+
+    return engine

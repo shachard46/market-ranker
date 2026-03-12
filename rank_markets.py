@@ -46,6 +46,8 @@ def load_markets_and_history(engine) -> tuple[pd.DataFrame, pd.DataFrame, pd.Dat
     Returns (markets_with_latest, history_df, daily_activity_df).
     """
     # Markets with latest change (volume, liquidity, midpoint, spread from market_change)
+    # status='active' = tradeable. outcome NULL = unresolved in market-scarper. Some DBs
+    # (e.g. market-ranker/polymarket.db) set outcome for active markets; use status only.
     markets_sql = """
     SELECT
         m.market_id,
@@ -62,7 +64,6 @@ def load_markets_and_history(engine) -> tuple[pd.DataFrame, pd.DataFrame, pd.Dat
     FROM markets m
     LEFT JOIN market_change mc ON m.change_id = mc.change_id
     WHERE LOWER(m.status) = 'active'
-      AND m.outcome IS NULL
     """
     markets = pd.read_sql(markets_sql, engine)
     markets["last_datetime"] = pd.to_datetime(markets["last_datetime"], utc=True)

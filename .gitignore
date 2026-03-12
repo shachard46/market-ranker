@@ -205,3 +205,8 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Polymarket SQLite DB
+polymarket.db
+polymarket.db-shm
+polymarket.db-wal
