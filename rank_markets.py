@@ -29,14 +29,28 @@ from scoring import (
     score_volume_shock,
 )
 
-# (scorer_fn, args_getter, attribute_name). args_getter(row, hist, daily) -> tuple
-def _scorer_args(row, hist, daily):
+def _effective_liquidity(current: float | None, hist: pd.DataFrame | None) -> float | None:
+    """Use current liquidity if valid (>0); else use most recent non-null from history."""
+    if hist is None or hist.empty or "liquidity" not in hist.columns:
+        return current
+    if not (pd.isna(current) or current == 0):
+        return float(current)
+    # Get most recent non-null liquidity from history (sorted by datetime desc)
+    valid = hist["liquidity"].dropna()
+    valid = valid[valid > 0]
+    if valid.empty:
+        return current
+    return float(valid.iloc[-1])  # last row = most recent (history is asc by datetime)
+
+
+# (scorer_fn, args_getter, attribute_name). args_getter(row, hist, daily, eff_liq) -> tuple
+def _scorer_args(row, hist, daily, eff_liq):
     return [
         (score_volume_shock, (row["market_id"], hist, daily), "Volume Shock"),
         (score_recent_breakout, (row.get("midpoint"), hist), "Breakout"),
         (score_spread_anomaly, (row.get("spread"), hist), "Spread Anomaly"),
         (score_information_drift, (hist,), "Information Drift"),
-        (score_ghost_awakens, (row.get("liquidity"), hist), "Ghost Awakens"),
+        (score_ghost_awakens, (eff_liq, hist), "Ghost Awakens"),
     ]
 
 
@@ -77,14 +91,15 @@ def load_markets_and_history(engine) -> tuple[pd.DataFrame, pd.DataFrame, pd.Dat
         datetime,
         midpoint,
         spread,
-        volume
+        volume,
+        liquidity
     FROM market_change
     WHERE datetime >= datetime('now', '-8 days')
     ORDER BY market_id, datetime
     """
     history = pd.read_sql(history_sql, engine)
     history["datetime"] = pd.to_datetime(history["datetime"], utc=True)
-    for col in ("midpoint", "spread"):
+    for col in ("midpoint", "spread", "liquidity"):
         history[col] = pd.to_numeric(history[col], errors="coerce")
 
     # Daily activity: sum of abs(midpoint diff) per market per day as volume proxy
@@ -120,18 +135,18 @@ def compute_scores(
         mid = row["market_id"]
         hist = history_by_market.get(mid)
         daily = daily_by_market.get(mid)
+        eff_liq = _effective_liquidity(row.get("liquidity"), hist)
 
         total = 0
         triggered = []
         ghost_triggered = False
-        for fn, args, name in _scorer_args(row, hist, daily):
+        for fn, args, name in _scorer_args(row, hist, daily, eff_liq):
             pts, ok = fn(*args)
             total += pts
             if ok:
                 triggered.append(name)
                 if name == "Ghost Awakens":
                     ghost_triggered = True
-
         rows.append({
             "market_id": mid,
             "slug": row["slug"],
@@ -139,6 +154,7 @@ def compute_scores(
             "interest_score": int(total),
             "triggered_attributes": triggered,
             "_ghost_triggered": ghost_triggered,
+            "effective_liquidity": eff_liq,
         })
 
     return pd.DataFrame(rows)
@@ -159,11 +175,13 @@ def run_ranker(limit: int = 90, db_path: Path | None = None) -> list[dict]:
 
     scored = compute_scores(markets, history, daily_activity)
     merged = markets.merge(
-        scored[["market_id", "interest_score", "triggered_attributes", "_ghost_triggered"]],
+        scored[["market_id", "interest_score", "triggered_attributes", "_ghost_triggered", "effective_liquidity"]],
         on="market_id",
         how="left",
     )
     merged["_ghost_triggered"] = merged["_ghost_triggered"].fillna(False)
+    # Use effective liquidity (fallback from history when current is null/0) for hard filters
+    merged["liquidity"] = merged["effective_liquidity"].combine_first(merged["liquidity"])
 
     filtered = apply_hard_filters(
         merged.drop(columns=["_ghost_triggered"]),
