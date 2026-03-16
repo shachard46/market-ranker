@@ -210,3 +210,4 @@ __marimo__/
 polymarket.db
 polymarket.db-shm
 polymarket.db-wal
+.vscode/

@@ -10,8 +10,8 @@ from __future__ import annotations
 import pandas as pd
 
 # --- Constants ---
-MIN_MIDPOINT = 0.03
-MAX_MIDPOINT = 0.97
+MIN_PRICE = 0.03
+MAX_PRICE = 0.97
 MIN_LIQUIDITY = 500.0
 GHOST_LIQUIDITY_THRESHOLD = 2000.0
 GHOST_PRICE_CHANGE_THRESHOLD = 0.05
@@ -90,18 +90,18 @@ def score_volume_shock(
 
 
 def score_recent_breakout(
-    current_midpoint: float,
+    current_price: float,
     history: pd.DataFrame,
     cutoff_hours: float = BREAKOUT_LOOKBACK_HOURS,
 ) -> tuple[int, bool]:
-    """Recent Breakout: midpoint changed >10% in last 24h. +30 pts."""
+    """Recent Breakout: price changed >10% in last 24h. +30 pts."""
     recent = _history_in_window(history, hours=cutoff_hours)
     if recent.empty:
         return 0, False
-    oldest_mid = recent["midpoint"].iloc[0]
-    if pd.isna(oldest_mid) or pd.isna(current_midpoint):
+    oldest_price = recent["price"].iloc[0]
+    if pd.isna(oldest_price) or pd.isna(current_price):
         return 0, False
-    triggered = abs(current_midpoint - oldest_mid) >= BREAKOUT_THRESHOLD
+    triggered = abs(current_price - oldest_price) >= BREAKOUT_THRESHOLD
     return _result(30, triggered)
 
 
@@ -128,10 +128,10 @@ def score_information_drift(
     lookback: int = INFO_DRIFT_LOOKBACK,
     pct_threshold: float = INFO_DRIFT_PCT,
 ) -> tuple[int, bool]:
-    """Information Drift: >=80% of last 20 midpoint changes in same direction. +25 pts."""
+    """Information Drift: >=80% of last 20 price changes in same direction. +25 pts."""
     if history is None or len(history) < lookback + 1:
         return 0, False
-    diffs = history.tail(lookback + 1)["midpoint"].diff().dropna()
+    diffs = history.tail(lookback + 1)["price"].diff().dropna()
     if len(diffs) < lookback:
         return 0, False
     positive = (diffs > 0).sum()
@@ -158,10 +158,10 @@ def score_ghost_awakens(
     recent = _history_in_window(history, minutes=lookback_minutes)
     if recent.empty:
         return 0, False
-    midpoints = recent["midpoint"].dropna()
-    if len(midpoints) < 2:
+    prices = recent["price"].dropna()
+    if len(prices) < 2:
         return 0, False
-    triggered = abs(midpoints.iloc[-1] - midpoints.iloc[0]) >= price_change_threshold
+    triggered = abs(prices.iloc[-1] - prices.iloc[0]) >= price_change_threshold
     return _result(40, triggered)
 
 
@@ -170,14 +170,14 @@ def apply_hard_filters(
     ghost_mask: pd.Series,
 ) -> pd.DataFrame:
     """
-    Apply hard filters: status=active, liquidity>=500 (or ghost), midpoint in [0.03, 0.97].
-    Midpoint NaN = dead market (no recent data), disqualify.
+    Apply hard filters: status=active, liquidity>=500 (or ghost), price in [0.03, 0.97].
+    Price NaN = dead market (no recent data), disqualify.
     """
     out = df.copy()
     out["_pass_status"] = out["status"].str.lower() == "active"
-    # Midpoint must be valid and in range; NaN = disqualify
-    out["_pass_midpoint"] = out["midpoint"].notna() & out["midpoint"].between(
-        MIN_MIDPOINT, MAX_MIDPOINT, inclusive="both"
+    # Price must be valid and in range; NaN = disqualify
+    out["_pass_midpoint"] = out["price"].notna() & out["price"].between(
+        MIN_PRICE, MAX_PRICE, inclusive="both"
     )
     # NULL = pass (batch-only). 0 = fail (fake). > 0: require >= 500 or ghost.
     liq = out["liquidity"]

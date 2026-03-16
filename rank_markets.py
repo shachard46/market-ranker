@@ -47,7 +47,7 @@ def _effective_liquidity(current: float | None, hist: pd.DataFrame | None) -> fl
 def _scorer_args(row, hist, daily, eff_liq):
     return [
         (score_volume_shock, (row["market_id"], hist, daily), "Volume Shock"),
-        (score_recent_breakout, (row.get("midpoint"), hist), "Breakout"),
+        (score_recent_breakout, (row.get("price"), hist), "Breakout"),
         (score_spread_anomaly, (row.get("spread"), hist), "Spread Anomaly"),
         (score_information_drift, (hist,), "Information Drift"),
         (score_ghost_awakens, (eff_liq, hist), "Ghost Awakens"),
@@ -74,14 +74,16 @@ def load_markets_and_history(engine) -> tuple[pd.DataFrame, pd.DataFrame, pd.Dat
         mc.spread AS spread,
         mc.volume,
         mc.liquidity,
-        mc.last_trade_price
+        mc.last_trade_price,
+        mc.yes_price,
+        COALESCE(mc.last_trade_price, mc.yes_price) AS price
     FROM markets m
     LEFT JOIN market_change mc ON m.change_id = mc.change_id
     WHERE LOWER(m.status) = 'active'
     """
     markets = pd.read_sql(markets_sql, engine)
     markets["last_datetime"] = pd.to_datetime(markets["last_datetime"], utc=True)
-    for col in ("liquidity", "midpoint", "spread"):
+    for col in ("liquidity", "midpoint", "spread", "price", "yes_price", "last_trade_price"):
         markets[col] = pd.to_numeric(markets[col], errors="coerce")
 
     # Full history for scoring (last 7+ days of changes per market)
@@ -89,7 +91,7 @@ def load_markets_and_history(engine) -> tuple[pd.DataFrame, pd.DataFrame, pd.Dat
     SELECT
         market_id,
         datetime,
-        midpoint,
+        COALESCE(last_trade_price, yes_price) AS price,
         spread,
         volume,
         liquidity
@@ -99,17 +101,17 @@ def load_markets_and_history(engine) -> tuple[pd.DataFrame, pd.DataFrame, pd.Dat
     """
     history = pd.read_sql(history_sql, engine)
     history["datetime"] = pd.to_datetime(history["datetime"], utc=True)
-    for col in ("midpoint", "spread", "liquidity"):
+    for col in ("price", "spread", "liquidity"):
         history[col] = pd.to_numeric(history[col], errors="coerce")
 
-    # Daily activity: sum of abs(midpoint diff) per market per day as volume proxy
+    # Daily activity: sum of abs(price diff) per market per day as volume proxy
     history["date"] = history["datetime"].dt.date
-    history["mid_diff"] = history.groupby("market_id")["midpoint"].diff().abs()
+    history["price_diff"] = history.groupby("market_id")["price"].diff().abs()
     daily = (
-        history.groupby(["market_id", "date"])["mid_diff"]
+        history.groupby(["market_id", "date"])["price_diff"]
         .sum()
         .reset_index()
-        .rename(columns={"mid_diff": "activity"})
+        .rename(columns={"price_diff": "activity"})
     )
 
     return markets, history, daily
