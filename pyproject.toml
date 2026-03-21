@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "market-ranker"
+version = "0.1.0"
+description = "Rank Polymarket markets by quantitative scoring"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pandas>=2.0",
+    "sqlalchemy>=2.0",
+]
+
+[tool.setuptools]
+py-modules = ["rank_markets", "db", "scoring"]
+
+[project.scripts]
+market-ranker = "rank_markets:main"
