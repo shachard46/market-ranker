@@ -25,7 +25,7 @@ pip install -e .
 Then run:
 
 ```bash
-market-ranker [--limit N] [--db-path PATH] [--output json|table]
+market-ranker [--limit N] [--db-path PATH] [--output json|table] [--no-domain-exclusions] [--verbose]
 ```
 
 The database usually lives in **market-scraper**. Default resolution follows `db.py` (e.g. sibling `market-scraper/polymarket.db`). Override with `--db-path` or:
@@ -39,6 +39,10 @@ POLYMARKET_DB_PATH=/path/to/market-scraper/polymarket.db market-ranker --limit 9
 - `--limit N` – Number of top markets to return (default: 90).
 - `--db-path PATH` – Override database path (default: `POLYMARKET_DB_PATH` or resolved sibling path).
 - `--output json|table` – Output format (default: json).
+- `--no-domain-exclusions` – By default, sports and Middle East conflict markets are removed before scoring; pass this flag to include them.
+- `--verbose` – Print how many markets were removed by the domain filter to stderr (only when that filter is enabled).
+
+**Domain exclusions (default on):** Before scoring, markets are dropped if they look like **sports** (e.g. `market_category` / `category` = sports, esports, or text matches leagues such as NFL, NBA, Premier League, World Cup, Olympics) or **Middle East wars / conflict** (keywords and phrases on `question`, `slug`, `description`, `tags`, and category fields—aligned with the market-ranker-agent Trash Filter in `SOUL.md`). This is heuristic; use `--no-domain-exclusions` if you need an unfiltered rank.
 
 ## Output Interpretation
 
@@ -60,7 +64,7 @@ The command prints a JSON list of markets (or a table with `--output table`), ea
 - **Information Drift** (25 pts) – Last 20 midpoint moves are ≥80% in the same direction.
 - **Ghost Awakens** (40 pts) – Low liquidity (<$2K) but recent trade with >5% price move; bypasses min liquidity filter.
 
-**Hard filters applied:** Status = active, liquidity ≥ $500 (or Ghost Awakens), midpoint between 0.03 and 0.97.
+**Hard filters applied:** Domain exclusions (sports / Middle East conflict, unless `--no-domain-exclusions`); then status = active, liquidity ≥ $500 (or Ghost Awakens), midpoint between 0.03 and 0.97.
 
 ## Dependencies
 

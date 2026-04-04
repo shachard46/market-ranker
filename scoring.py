@@ -7,9 +7,143 @@ Uses vectorized Pandas operations where possible.
 
 from __future__ import annotations
 
+import re
+
 import pandas as pd
 
 # --- Constants ---
+# Domain exclusions: keep aligned with market-ranker-agent SOUL.md (Trash Filter, restricted domains).
+
+# Sports: category label and high-signal text (avoid bare "football" / bare "jordan" for ME).
+_SPORTS_TEXT_PARTS = (
+    r"\bnfl\b",
+    r"\bnba\b",
+    r"\bmlb\b",
+    r"\bnhl\b",
+    r"\bmls\b",
+    r"\bwnba\b",
+    r"\bufc\b",
+    r"\bf1\b",
+    r"formula\s*1",
+    r"premier\s+league",
+    r"bundesliga",
+    r"serie\s+a\b",
+    r"la\s+liga",
+    r"champions\s+league",
+    r"world\s+cup",
+    r"\bolympics\b",
+    r"super\s+bowl",
+    r"\bplayoffs\b",
+    r"march\s+madness",
+    r"wimbledon",
+    r"\bpga\b",
+    r"\bnascar\b",
+    r"motorsports?",
+    r"horse\s+racing",
+    r"\bncaa\b",
+    r"\bufl\b",
+    r"\bxfl\b",
+    r"\bcfb\b",
+    r"\bcbb\b",
+)
+SPORTS_TEXT_REGEX = re.compile("|".join(_SPORTS_TEXT_PARTS))
+
+# Middle East conflict / geopolitics (no bare \bjordan\b — collides with Michael Jordan).
+_MIDDLE_EAST_PARTS = (
+    r"\bgaza\b",
+    r"\bpalestine\b",
+    r"\bpalestinian\b",
+    r"west\s+bank",
+    r"\bhamas\b",
+    r"\bhezbollah\b",
+    r"houthi",
+    r"\bisrael\b",
+    r"\bisraeli\b",
+    r"\bidf\b",
+    r"tel\s+aviv",
+    r"\bjerusalem\b",
+    r"\bsyria\b",
+    r"\bsyrian\b",
+    r"\byemen\b",
+    r"\byemeni\b",
+    r"\biraq\b",
+    r"\biraqi\b",
+    r"\biran\b",
+    r"\biranian\b",
+    r"\blebanon\b",
+    r"\blebanese\b",
+    r"saudi\s+arabia",
+    r"\bsaudi\b",
+    r"\buae\b",
+    r"united\s+arab\s+emirates",
+    r"\bqatar\b",
+    r"\bkuwait\b",
+    r"\bbahrain\b",
+    r"\boman\b",
+    r"\bamman\b",
+    r"\bjordanian\b",
+    r"\bpkk\b",
+    r"\bisis\b",
+    r"\bisil\b",
+    r"middle\s+east",
+    r"\bkurdistan\b",
+    r"\bgolan\b",
+    r"\bturkish\b",
+    r"\berdogan\b",
+    r"\bankara\b",
+    r"\bred\s+sea\b",
+)
+MIDDLE_EAST_REGEX = re.compile("|".join(_MIDDLE_EAST_PARTS))
+
+
+def _text_col(df: pd.DataFrame, name: str) -> pd.Series:
+    if name not in df.columns:
+        return pd.Series("", index=df.index, dtype=str)
+    return df[name].fillna("").astype(str)
+
+
+def combined_market_text(df: pd.DataFrame) -> pd.Series:
+    """Lowercase blob: question, slug, description, tags, categories (for keyword exclusion)."""
+    blob = (
+        _text_col(df, "question")
+        + " "
+        + _text_col(df, "slug")
+        + " "
+        + _text_col(df, "description")
+        + " "
+        + _text_col(df, "tags")
+        + " "
+        + _text_col(df, "market_category")
+        + " "
+        + _text_col(df, "category")
+    )
+    return blob.str.lower()
+
+
+def sports_category_mask(df: pd.DataFrame) -> pd.Series:
+    """True where market_category / category indicates sports (vectorized)."""
+    mc = _text_col(df, "market_category").str.lower().str.strip()
+    cat = _text_col(df, "category").str.lower().str.strip()
+    return (mc == "sports") | (cat == "sports") | mc.str.contains(
+        r"\besports\b", regex=True, na=False
+    )
+
+
+def domain_exclusion_mask(df: pd.DataFrame) -> pd.Series:
+    """
+    True = exclude this market (sports or Middle East conflict domain).
+
+    Expects columns: question, slug, and optionally description, tags,
+    market_category, category.
+    """
+    if df.empty:
+        return pd.Series(dtype=bool)
+    text = combined_market_text(df)
+    sports_text = text.str.contains(SPORTS_TEXT_REGEX, na=False, regex=True)
+    me_text = text.str.contains(MIDDLE_EAST_REGEX, na=False, regex=True)
+    return sports_category_mask(df) | sports_text | me_text
+
+
 MIN_PRICE = 0.03
 MAX_PRICE = 0.97
 MIN_LIQUIDITY = 500.0

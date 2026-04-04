@@ -6,7 +6,7 @@ Loads active markets and their history from the Polymarket SQLite DB, applies ha
 and scoring attributes, and returns the top N markets by interest_score.
 
 Usage:
-    python rank_markets.py [--limit N] [--db-path PATH]
+    python rank_markets.py [--limit N] [--db-path PATH] [--no-domain-exclusions] [--verbose]
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import pandas as pd
 from db import get_engine
 from scoring import (
     apply_hard_filters,
+    domain_exclusion_mask,
     score_ghost_awakens,
     score_information_drift,
     score_recent_breakout,
@@ -68,6 +69,10 @@ def load_markets_and_history(engine) -> tuple[pd.DataFrame, pd.DataFrame, pd.Dat
         m.status,
         m.question,
         m.slug,
+        m.market_category,
+        m.category,
+        m.tags,
+        m.description,
         m.change_id,
         mc.datetime AS last_datetime,
         mc.midpoint AS midpoint,
@@ -162,7 +167,13 @@ def compute_scores(
     return pd.DataFrame(rows)
 
 
-def run_ranker(limit: int = 90, db_path: Path | None = None) -> list[dict]:
+def run_ranker(
+    limit: int = 90,
+    db_path: Path | None = None,
+    *,
+    domain_exclusions: bool = True,
+    verbose: bool = False,
+) -> list[dict]:
     """
     Load data, apply filters, score, and return top `limit` markets.
     """
@@ -171,6 +182,19 @@ def run_ranker(limit: int = 90, db_path: Path | None = None) -> list[dict]:
 
     engine = get_engine()
     markets, history, daily_activity = load_markets_and_history(engine)
+
+    if markets.empty:
+        return []
+
+    if domain_exclusions:
+        excl = domain_exclusion_mask(markets)
+        n_excl = int(excl.sum())
+        if n_excl and verbose:
+            print(
+                f"Excluded {n_excl} markets (sports / Middle East domain filter).",
+                file=sys.stderr,
+            )
+        markets = markets.loc[~excl].reset_index(drop=True)
 
     if markets.empty:
         return []
@@ -218,10 +242,25 @@ def main() -> int:
         default="json",
         help="Output format: json (default) or table",
     )
+    parser.add_argument(
+        "--no-domain-exclusions",
+        action="store_true",
+        help="Do not exclude sports or Middle East conflict markets (default: exclusions on)",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Log domain exclusion count to stderr",
+    )
     args = parser.parse_args()
 
     try:
-        results = run_ranker(limit=args.limit, db_path=args.db_path)
+        results = run_ranker(
+            limit=args.limit,
+            db_path=args.db_path,
+            domain_exclusions=not args.no_domain_exclusions,
+            verbose=args.verbose,
+        )
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
